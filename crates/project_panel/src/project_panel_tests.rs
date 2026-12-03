@@ -14270,8 +14270,28 @@ async fn test_folder_single_click_selects_without_expanding(cx: &mut gpui::TestA
         &[
             "v root",
             "    v folder  <== selected",
-            "        first.rs",
-            "        second.rs",
+            "          first.rs",
+            "          second.rs",
         ]
+    );
+
+    let position = panel.read_with(cx, |panel, _| entry_row_bounds(panel, entry_id).center());
+    cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        visible_entries_as_strings(&panel, 0..10, cx),
+        &["v root", "    > folder  <== selected"]
     );
 }

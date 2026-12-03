@@ -6816,6 +6816,9 @@ impl ProjectPanel {
                                         "project-panel-chevron-{}",
                                         entry_id.to_usize()
                                     )))
+                                    .debug_selector(move || {
+                                        format!("project-panel-chevron-{}", entry_id.to_usize())
+                                    })
                                     .child(glyph)
                                     .on_click(cx.listener(
                                         move |this, event: &gpui::ClickEvent, window, cx| {
