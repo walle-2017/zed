@@ -14226,3 +14226,52 @@ fn entry_row_bounds(panel: &ProjectPanel, entry_id: ProjectEntryId) -> Bounds<Pi
         size(viewport.size.width, row_height),
     )
 }
+
+
+#[gpui::test]
+async fn test_folder_single_click_selects_without_expanding(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                let panel = settings.project_panel.get_or_insert_default();
+                panel.expand_on_single_click = Some(false);
+                panel.folder_indicator = Some(FolderIndicator::Both);
+            });
+        });
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/root"),
+        json!({ "folder": { "first.rs": "", "second.rs": "" } }),
+    )
+    .await;
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+    let (window, panel) = create_drag_test_panel(&project, cx);
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    click_project_entry(&panel, "root/folder", Modifiers::none(), cx);
+    assert_eq!(
+        visible_entries_as_strings(&panel, 0..10, cx),
+        &["v root", "    > folder  <== selected"]
+    );
+
+    let entry_id = find_project_entry(&panel, "root/folder", cx).unwrap();
+    let chevron_id = format!("project-panel-chevron-{}", entry_id.to_usize());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let position = cx
+        .debug_bounds(chevron_id.as_str())
+        .expect("folder chevron is rendered")
+        .center();
+    cx.simulate_click(position, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        visible_entries_as_strings(&panel, 0..10, cx),
+        &[
+            "v root",
+            "    v folder  <== selected",
+            "        first.rs",
+            "        second.rs",
+        ]
+    );
+}
