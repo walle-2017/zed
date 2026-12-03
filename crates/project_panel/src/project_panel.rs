@@ -6149,6 +6149,7 @@ impl ProjectPanel {
         let is_sticky = details.sticky.is_some();
         let sticky_index = details.sticky.as_ref().map(|this| this.sticky_index);
         let settings = ProjectPanelSettings::get_global(cx);
+        let expand_on_single_click = settings.expand_on_single_click;
         let show_editor = details.is_editing && !details.is_processing;
 
         let selection = SelectedEntry {
@@ -6611,6 +6612,16 @@ impl ProjectPanel {
                         }
                     } else if kind.is_dir() {
                         project_panel.marked_entries.clear();
+                        if !expand_on_single_click
+                            && !event.modifiers().alt
+                            && !matches!(event, gpui::ClickEvent::Keyboard(_))
+                            && event.click_count() != 2
+                        {
+                            project_panel.selection = Some(selection);
+                            window.focus(&project_panel.focus_handle, cx);
+                            cx.notify();
+                            return;
+                        }
                         if is_sticky
                             && let Some((_, _, index)) =
                                 project_panel.index_for_entry(entry_id, worktree_id)
@@ -6787,15 +6798,50 @@ impl ProjectPanel {
                             )
                         };
 
-                        let chevron =
-                            chevron.map(|chevron| match diagnostic_mark.zip(decoration_color) {
+                        let chevron = chevron.map(|chevron| {
+                            let glyph = match diagnostic_mark.zip(decoration_color) {
                                 Some((DiagnosticMark::OnChevron(decoration_kind), color)) => {
                                     decorated(chevron, decoration_kind, color)
                                 }
                                 _ => Icon::from_path(chevron)
                                     .color(Color::Muted)
                                     .into_any_element(),
-                            });
+                            };
+
+                            if expand_on_single_click || show_editor || !kind.is_dir() {
+                                glyph
+                            } else {
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "project-panel-chevron-{}",
+                                        entry_id.to_usize()
+                                    )))
+                                    .child(glyph)
+                                    .on_click(cx.listener(
+                                        move |this, event: &gpui::ClickEvent, window, cx| {
+                                            if event.is_right_click()
+                                                || event.modifiers().shift
+                                                || event.modifiers().secondary(cx)
+                                            {
+                                                return;
+                                            }
+                                            cx.stop_propagation();
+                                            this.mouse_down = false;
+                                            if event.click_count() > 1 {
+                                                cx.notify();
+                                                return;
+                                            }
+                                            this.marked_entries.clear();
+                                            if event.modifiers().alt {
+                                                this.toggle_expand_all(entry_id, window, cx);
+                                            } else {
+                                                this.toggle_expanded(entry_id, window, cx);
+                                            }
+                                        },
+                                    ))
+                                    .into_any_element()
+                            }
+                        });
 
                         match (chevron, icon_slot) {
                             (Some(chevron), Some(icon_slot)) => {

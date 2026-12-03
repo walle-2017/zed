@@ -849,6 +849,11 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: icon
     pub folder_indicator: Option<FolderIndicator>,
+    /// Whether clicking a folder row expands or collapses it. When false, a double-click
+    /// or a click on its disclosure chevron toggles expansion instead.
+    ///
+    /// Default: true
+    pub expand_on_single_click: Option<bool>,
     /// Whether to show the git status in the project panel.
     ///
     /// Default: true
