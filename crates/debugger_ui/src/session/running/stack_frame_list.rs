@@ -77,6 +77,8 @@ pub struct StackFrameList {
     list_filter: StackFrameFilter,
     filter_entries_indices: Vec<usize>,
     error: Option<SharedString>,
+    // Only the first populated stack trace for each stop should navigate the editor.
+    auto_navigate_pending: bool,
     _refresh_task: Task<()>,
 }
 
@@ -103,9 +105,15 @@ impl StackFrameList {
                 SessionEvent::Threads => {
                     this.schedule_refresh(false, window, cx);
                 }
-                SessionEvent::Stopped(..)
-                | SessionEvent::StackTrace
-                | SessionEvent::HistoricSnapshotSelected => {
+                SessionEvent::Stopped(..) => {
+                    this.auto_navigate_pending = true;
+                    this.schedule_refresh(true, window, cx);
+                }
+                SessionEvent::StackTrace => {
+                    this.schedule_refresh(true, window, cx);
+                }
+                SessionEvent::HistoricSnapshotSelected => {
+                    this.auto_navigate_pending = true;
                     this.schedule_refresh(true, window, cx);
                 }
                 _ => {}
@@ -140,6 +148,7 @@ impl StackFrameList {
             opened_stack_frame_id: None,
             list_filter,
             list_state,
+            auto_navigate_pending: true,
             _refresh_task: Task::ready(()),
         };
         this.schedule_refresh(true, window, cx);
@@ -341,8 +350,9 @@ impl StackFrameList {
 
         if let Some(ix) = first_stack_frame_with_path
             .or(first_stack_frame)
-            .filter(|_| open_first_stack_frame)
+            .filter(|_| open_first_stack_frame && self.auto_navigate_pending)
         {
+            self.auto_navigate_pending = false;
             self.select_ix(Some(ix), cx);
             self.activate_selected_entry(window, cx);
         } else if let Some(old_selected_frame_id) = old_selected_frame_id {
