@@ -1,0 +1,167 @@
+name: Build and verify Zed Dev (Windows)
+
+on:
+  push:
+    branches:
+      - zed-dev
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: custom-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-x86_64:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      CI: "true"
+      CARGO_INCREMENTAL: "0"
+      ZED_WORKSPACE: ${{ github.workspace }}
+      RELEASE_VERSION: "1.33.0"
+      ZED_RELEASE_CHANNEL: "dev"
+      ZED_CUSTOM_USER_DATA_DIR_NAME: "Zed-Debugger-Fix"
+    steps:
+      - name: Checkout patched branch
+        uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - name: Enable Windows long paths
+        shell: pwsh
+        run: |
+          git config --system core.longpaths true
+          New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force | Out-Null
+
+      - name: Make Visual Studio path compatible with Zed bundler
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) {
+            throw "Visual Studio with C++ tools was not found"
+          }
+          $community = "C:\Program Files\Microsoft Visual Studio\2022\Community"
+          if (-not (Test-Path $community)) {
+            New-Item -ItemType Junction -Path $community -Target $vs | Out-Null
+          }
+
+      - name: Read version from Zed Cargo manifest
+        shell: pwsh
+        run: |
+          $match = Select-String -Path crates/zed/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $match) { throw "Zed package version not found" }
+          "RELEASE_VERSION=$($match.Matches[0].Groups[1].Value)" >> $env:GITHUB_ENV
+
+      - name: Build official Windows bundle (unsigned)
+        shell: pwsh
+        run: |
+          ./script/bundle-windows.ps1 -Architecture x86_64
+
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          $source = Join-Path $env:ZED_WORKSPACE "inno\x86_64"
+          $portable = Join-Path $env:ZED_WORKSPACE "target\Zed-Dev-Windows-x86_64-portable.zip"
+          if (-not (Test-Path (Join-Path $source "Zed.exe"))) {
+            throw "Bundled Zed.exe was not found in $source"
+          }
+          Compress-Archive -Path "$source\*" -DestinationPath $portable -CompressionLevel Optimal -Force
+          Get-Item $portable | Format-List FullName,Length,LastWriteTime
+
+      - name: Upload portable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zed-Dev-Windows-x86_64-portable
+          path: target/Zed-Dev-Windows-x86_64-portable.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload unsigned installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zed-Dev-Windows-x86_64-setup
+          path: target/Zed-x86_64.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  regression-tests:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable Windows long paths
+        shell: pwsh
+        run: |
+          git config --system core.longpaths true
+          New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force | Out-Null
+      - name: Debugger regression
+        run: cargo test --locked -p debugger_ui --lib test_select_stack_frame
+      - name: Project panel folder interaction regression
+        run: cargo test --locked -p project_panel --lib test_folder_single_click_selects_without_expanding
+
+  cleanup-migrated-fixes:
+    # One-time migration cleanup only, for this particular integration push.
+    # Do not remove any branch that has moved or if zed-dev has advanced.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/zed-dev' && github.event.before == '4c5f8aa0a406df19301fabd0dda2dd16b1e52b8b'
+    needs: [build-windows-x86_64, regression-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Remove only the three verified, unchanged legacy fix branches
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor 4a0ff1adacb66e69258a0ec2f63834ce1637f5a2 HEAD
+          git merge-base --is-ancestor d56ad1afbe1c6df5dcbc94601604f824fd0cf7de HEAD
+          remote_head=$(git ls-remote --heads origin refs/heads/zed-dev | cut -f1)
+          if [[ "$remote_head" != "$GITHUB_SHA" ]]; then
+            echo "zed-dev advanced; preserving all legacy branches."
+            exit 1
+          fi
+          refs=(
+            refs/heads/fix/debugger-stop-auto-navigation
+            refs/heads/fix/ollama-edit-prediction-provider-visibility
+            refs/heads/fix/commit-message-staged-only
+          )
+          expected=(
+            ff22c34b6f182d79fe805396706049a4c90ed3c0
+            1312e6c8fdfbc12a2b4774f379d39ba6fc4637bf
+            b24afefd65fb84c13d90133bfb002f9cdf344ead
+          )
+          leases=()
+          deletions=()
+          for i in "${!refs[@]}"; do
+            actual=$(git ls-remote --heads origin "${refs[$i]}" | cut -f1)
+            if [[ -z "$actual" ]]; then
+              echo "Already absent: ${refs[$i]}"
+              continue
+            fi
+            if [[ "$actual" != "${expected[$i]}" ]]; then
+              echo "Branch changed: ${refs[$i]}; preserving all remaining branches."
+              exit 1
+            fi
+            leases+=("--force-with-lease=${refs[$i]}:${expected[$i]}")
+            deletions+=(":${refs[$i]}")
+          done
+          if (( ${#deletions[@]} )); then
+            git push --atomic "${leases[@]}" origin "${deletions[@]}"
+          fi
+          for ref in "${refs[@]}"; do
+            if [[ -n "$(git ls-remote --heads origin "$ref")" ]]; then
+              echo "Legacy branch still present: $ref"
+              exit 1
+            fi
+          done
+          echo "Legacy fix branches removed."
